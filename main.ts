@@ -9,6 +9,8 @@ const SLEEVE_DOLLARS = 644n;
 const SLEEVE_ENTRY_BAR = 22;
 const SLEEVE_EXIT_BAR = 1350;
 const DIP_BPS = 54n;
+const REBOUND_BPS = 18n;
+const LATCH_MAX_BARS = 63;
 const LOOKBACK = 240;
 const SNIPER_DOLLARS = 180n;
 const TAKE_PROFIT_BPS = 100n;
@@ -34,6 +36,9 @@ let sleeveDone = false;
 let sniperSymbol: string | null = null;
 let sniperEntryBar = -1;
 let sniperArmed = true;
+let latchSymbol: string | null = null;
+let latchTrough = 0n;
+let latchStartBar = -1;
 let cooldownUntilBar = 0;
 let pacerHolding = false;
 let pacerDone = false;
@@ -190,26 +195,48 @@ await runBars({
     }
 
     if (sniperArmed && !sniperSymbol && bar >= cooldownUntilBar && bar < FORCE_EXIT_BAR) {
-      let bestSymbol: string | null = null;
-      let bestDip = 0n;
-      for (const symbol of SNIPER_SYMBOLS) {
-        const dip = dipBps(symbol);
-        if (dip > bestDip) {
-          bestDip = dip;
-          bestSymbol = symbol;
+      if (!latchSymbol) {
+        let bestDip = 0n;
+        for (const symbol of SNIPER_SYMBOLS) {
+          const dip = dipBps(symbol);
+          if (dip > bestDip) {
+            bestDip = dip;
+            latchSymbol = symbol;
+          }
+        }
+        if (latchSymbol && bestDip >= DIP_BPS) {
+          const series = closes.get(latchSymbol);
+          latchTrough = series && series.length > 0 ? series[series.length - 1]! : 0n;
+          latchStartBar = bar;
+        } else {
+          latchSymbol = null;
         }
       }
-      if (bestSymbol && bestDip >= DIP_BPS) {
-        const order = buyOrder(
-          state,
-          bestSymbol,
-          SNIPER_DOLLARS,
-          CASH_RESERVE_DOLLARS,
-          `b178-sniper-buy-${bar}`,
-        );
-        if (order) {
-          sniperArmed = false;
-          return send(order, "sniper-buy");
+      if (latchSymbol) {
+        const series = closes.get(latchSymbol);
+        const last = series && series.length > 0 ? series[series.length - 1]! : 0n;
+        if (last > 0n && (latchTrough === 0n || last < latchTrough)) latchTrough = last;
+        const rebounded =
+          latchTrough > 0n && last * 10_000n >= latchTrough * (10_000n + REBOUND_BPS);
+        if (rebounded) {
+          const order = buyOrder(
+            state,
+            latchSymbol,
+            SNIPER_DOLLARS,
+            CASH_RESERVE_DOLLARS,
+            `b178-sniper-buy-${bar}`,
+          );
+          if (order) {
+            sniperArmed = false;
+            latchSymbol = null;
+            latchTrough = 0n;
+            latchStartBar = -1;
+            return send(order, "sniper-buy");
+          }
+        } else if (bar - latchStartBar >= LATCH_MAX_BARS) {
+          latchSymbol = null;
+          latchTrough = 0n;
+          latchStartBar = -1;
         }
       }
     }
